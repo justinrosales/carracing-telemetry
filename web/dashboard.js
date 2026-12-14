@@ -346,7 +346,11 @@ function paint() {
       none.textContent = "No events yet";
       items.push(none);
     }
-    $("events").replaceChildren(...items);
+    const list = $("events");
+    const scroll = list.scrollTop;
+    const following = list.scrollHeight - list.clientHeight - scroll <= 4;
+    list.replaceChildren(...items);
+    list.scrollTop = following ? list.scrollHeight : scroll;
   }
   drawMap(view);
   drawSpeed(view);

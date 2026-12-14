@@ -99,7 +99,7 @@ ul { margin: 0; padding: 0; }
 .file-link { align-self: center; margin-top: 16px; font-size: 0.83rem; }
 .panels {
   --map-height: clamp(365px, 54vh, 660px);
-  display: grid; grid-template-columns: minmax(0, 1.9fr) minmax(250px, 1fr); gap: 18px; align-items: start;
+  display: grid; grid-template-columns: minmax(0, 1.9fr) minmax(250px, 1fr); gap: 18px;
 }
 .panel { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
 .panel-header { padding: 15px 19px; min-height: 54px; gap: 12px; justify-content: space-between; border-bottom: 1px solid var(--line); }
@@ -178,7 +178,15 @@ ul { margin: 0; padding: 0; }
 .playback { gap: 10px; padding: 12px 19px; border-top: 1px solid var(--line); }
 .playback input { min-width: 0; flex: 1; }
 .playback output { font-size: 0.72rem; white-space: nowrap; color: var(--dim); }
-.telemetry-body { padding: 17px 19px; }
+.telemetry-panel {
+  /* The route grid sizes the shared row, even when the event list grows. */
+  contain: size; min-height: 0; display: flex; flex-direction: column;
+}
+.telemetry-panel .panel-header { flex: none; }
+.telemetry-body {
+  display: flex; flex-direction: column; flex: 1; min-height: 0; padding: 17px 19px;
+}
+.telemetry-body > :not(.events) { flex: none; }
 .speed-card {
   display: grid; grid-template-columns: minmax(100px, auto) minmax(72px, 1fr); align-items: end;
   gap: 16px; padding: 13px; background: var(--well); border: 1px solid var(--line); border-radius: 8px;
@@ -191,8 +199,13 @@ ul { margin: 0; padding: 0; }
 .readings div { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--line); }
 .readings dt { color: var(--dim); font-size: 0.78rem; }
 .readings dd { text-align: right; font-size: 0.75rem; overflow-wrap: anywhere; }
-.events h3 { font-size: 0.84rem; font-weight: 650; margin-bottom: 7px; }
-.events ul { display: grid; gap: 5px; list-style: none; }
+.events { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.events h3 { flex: none; font-size: 0.84rem; font-weight: 650; margin-bottom: 7px; }
+.events ul {
+  display: grid; align-content: start; flex: 1; min-height: 0; gap: 5px; list-style: none;
+  overflow-y: auto; overscroll-behavior-y: contain; scrollbar-gutter: stable;
+}
+.events ul:focus-visible { outline-offset: -2px; }
 .events li { display: flex; gap: 10px; font-size: 0.76rem; }
 .events time { color: var(--dim); min-width: 53px; font: 0.72rem var(--mono); }
 .events .alert { color: var(--amber); }
@@ -205,6 +218,7 @@ footer { justify-content: space-between; gap: 12px; min-height: 52px; color: var
 }
 @media (max-width: 680px) {
   .panels, .feed-content { grid-template-columns: minmax(0, 1fr); }
+  .telemetry-panel { height: 30rem; }
   .feed-scroll, .feed-inspector { height: 190px; }
 }
 @media (max-width: 800px) {
