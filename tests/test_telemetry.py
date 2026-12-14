@@ -5,6 +5,8 @@ import unittest
 from pathlib import Path
 from threading import Event
 
+from corridor import Corridor, CorridorMonitor
+from simulator import MAX_ROUTE_POINTS, ROUTE_ARRIVAL_DISTANCE
 from telemetry import ExperimentSettings, evaluate, record_run
 
 
@@ -160,6 +162,110 @@ class SeededTelemetryTest(unittest.TestCase):
                 self.assertEqual(evaluated["planned_duration_s"], 12)
                 self.assertEqual(evaluated["recorded_duration_s"], result["sim_time_s"])
                 self.assertTrue(evaluated["matches_live_alerts"])
+
+    def test_drawn_route_follows_waypoints_and_records_both_streams(self):
+        route = [[-38, -25], [5, -25], [5, 23]]
+        settings = ExperimentSettings(route=route, fault_start_s=2, fault_end_s=4, duration_s=12)
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            result = record_run(directory, "drawn", "freeze", 42, paced=False, settings=settings)
+            samples = directory / "drawn.jsonl"
+            records = read_jsonl(samples)
+            poses = [row["values"] for row in read_jsonl(directory / "drawn.truth.jsonl")]
+            diagnosis = evaluate(samples)
+
+        self.assertEqual(records[0]["drawn_route"], route)
+        self.assertEqual(records[-1], result)
+        self.assertEqual(result["reason"], "route_completed")
+        self.assertLess(result["sim_time_s"], settings.duration_s)
+        self.assertEqual(len(poses), result["frame"] + 1)
+        self.assertEqual([poses[0]["x"], poses[0]["y"]], route[0])
+        self.assertLess(min(math.dist((pose["x"], pose["y"]), route[1]) for pose in poses), 8)
+        self.assertLessEqual(math.dist((poses[-1]["x"], poses[-1]["y"]), route[-1]), ROUTE_ARRIVAL_DISTANCE)
+        held = [
+            row for row in records
+            if row.get("source") == "position" and 2 <= row["sim_time_s"] < 4
+        ]
+        self.assertGreater(len(held), 1)
+        self.assertTrue(all(row["values"] == held[0]["values"] for row in held))
+        self.assertGreater(math.dist(
+            (poses[held[0]["frame"]]["x"], poses[held[0]["frame"]]["y"]),
+            (poses[held[-1]["frame"]]["x"], poses[held[-1]["frame"]]["y"]),
+        ), 10)
+        self.assertTrue(diagnosis["drawn_route"])
+        self.assertTrue(diagnosis["matches_live_alerts"])
+        self.assertEqual(diagnosis["alert_count"], 1)
+        self.assertEqual(diagnosis["false_alert_count"], 0)
+
+    def test_corridor_crossings_are_recorded_without_ending_the_drive(self):
+        route = [[-52, 0], [52, 0]]
+        left = [[-55, 5], [-18, 5], [-7, -3], [7, -3], [18, 5], [55, 5]]
+        right = [[55, -10], [-55, -10]]
+        settings = ExperimentSettings(
+            route=route, left_edge=left, right_edge=right, grid_wu_per_cell=15,
+            fault_start_s=2, fault_end_s=4, duration_s=14,
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            result = record_run(directory, "corridor", "freeze", 42, paced=False, settings=settings)
+            data = directory / "corridor.jsonl"
+            rows = read_jsonl(data)
+            truth = read_jsonl(directory / "corridor.truth.jsonl")
+            evaluated = evaluate(data)
+
+        self.assertEqual(rows[0]["drawn_route"], route)
+        self.assertEqual(rows[0]["corridor"], {"left": left, "right": right[::-1]})
+        self.assertEqual(rows[0]["grid_wu_per_cell"], 15)
+        crossings = [row for row in rows if row.get("event", "").startswith("corridor_")]
+        self.assertEqual([row["event"] for row in crossings], ["corridor_exit", "corridor_enter"])
+        self.assertEqual([row["boundary"] for row in crossings], ["left", "left"])
+        self.assertGreater(result["sim_time_s"], crossings[-1]["sim_time_s"])
+        self.assertEqual(result["reason"], "route_completed")
+        self.assertEqual(result["frame"], truth[-1]["frame"])
+        self.assertEqual(evaluated["corridor_exits"], 1)
+        self.assertAlmostEqual(
+            evaluated["corridor_outside_s"], crossings[1]["sim_time_s"] - crossings[0]["sim_time_s"], places=5,
+        )
+        self.assertTrue(evaluated["matches_live_alerts"])
+        self.assertEqual(evaluated["alert_count"], 1)
+
+    def test_subframe_crossings_and_boundary_grazes(self):
+        zone = Corridor([[0, 2], [10, 2]], [[0, -2], [10, -2]], [[0, 0], [10, 0]])
+        transit = CorridorMonitor(zone)
+        self.assertEqual(transit.observe({"x": 5, "y": 3}, 0)[0]["event"], "corridor_started_outside")
+        hits = transit.observe({"x": 5, "y": -3}, 0.06)
+        self.assertEqual([(hit["event"], hit["boundary"], hit["sim_time_s"]) for hit in hits],
+                         [("corridor_enter", "left", 0.01), ("corridor_exit", "right", 0.05)])
+        self.assertAlmostEqual(transit.outside_s, 0.02)
+
+        graze = CorridorMonitor(zone)
+        graze.observe({"x": -1, "y": 2}, 0)
+        self.assertEqual(graze.observe({"x": 5, "y": 2}, 1), [])
+        self.assertEqual(graze.exits, 0)
+        self.assertEqual(graze.observe({"x": 5, "y": 1}, 2)[0]["event"], "corridor_enter")
+
+    def test_corridor_checks_for_closed_noncrossing_edges_and_valid_grid_scale(self):
+        route = [[0, 0], [20, 0]]
+        with self.assertRaisesRegex(ValueError, "both corridor edges"):
+            ExperimentSettings(route=route, left_edge=[[0, 2], [20, 2]])
+        with self.assertRaisesRegex(ValueError, "cross or overlap"):
+            ExperimentSettings(route=route, left_edge=[[0, 4], [20, -4]], right_edge=[[0, -4], [20, 4]])
+        with self.assertRaisesRegex(ValueError, "Grid scale"):
+            ExperimentSettings(route=route, grid_wu_per_cell=0)
+
+    def test_drawn_route_rejects_invalid_points_and_removes_duplicates(self):
+        for invalid in (
+            [],
+            [[0, 0], [0, 0]],
+            [[0, 0], [float("nan"), 20]],
+            [[0, 0], [301, 0]],
+            [[True, 0], [20, 40]],
+            [[0, 0]] * (MAX_ROUTE_POINTS + 1),
+        ):
+            with self.subTest(route=invalid), self.assertRaises(ValueError):
+                ExperimentSettings(route=invalid)
+        valid = ExperimentSettings(route=[[0, 0], [0, 0], [20, 0]])
+        self.assertEqual(valid.route, ((0, 0), (20, 0)))
 
     def test_freeze_window_must_fit_the_requested_run(self):
         settings = ExperimentSettings(duration_s=4)

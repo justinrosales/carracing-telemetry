@@ -86,7 +86,10 @@ class DashboardServer(ThreadingHTTPServer):
                     except json.JSONDecodeError:
                         continue
                 if isinstance(meta, dict) and meta.get("event") == "run_started":
-                    runs.append({"id": file.stem, "scenario": meta["scenario"], "seed": meta["seed"]})
+                    runs.append({
+                        "id": file.stem, "scenario": meta["scenario"], "seed": meta["seed"],
+                        "drawn_route": bool(meta.get("drawn_route")),
+                    })
             return {"active": active, "runs": runs}
 
 
@@ -174,7 +177,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            if not 0 < length <= 1024:
+            if not 0 < length <= 16 * 1024:
                 raise ValueError
             options = json.loads(self.rfile.read(length))
             scenario = options.get("scenario", "drive")
@@ -187,14 +190,18 @@ class DashboardHandler(BaseHTTPRequestHandler):
         try:
             settings = ExperimentSettings(**{
                 field: options[field]
-                for field in ("duration_s", "position_hz", "speed_hz", "fault_start_s", "fault_end_s")
+                for field in (
+                    "duration_s", "position_hz", "speed_hz", "fault_start_s", "fault_end_s",
+                    "route", "left_edge", "right_edge", "grid_wu_per_cell",
+                )
                 if field in options
             })
             settings.validate_scenario(scenario)
         except ValueError as error:
             self.json({"message": str(error)}, HTTPStatus.BAD_REQUEST)
             return
-        run = self.server.start_run(scenario, seed, settings)
+        # Drawn routes use the fixed simulation surface and their own geometry.
+        run = self.server.start_run(scenario, DEFAULT_SEED if settings.route else seed, settings)
         if run is None:
             self.json({"message": "A drive is already recording."}, HTTPStatus.CONFLICT)
         else:

@@ -2,6 +2,16 @@
 
 const $ = id => document.getElementById(id);
 const FEED_LIMIT = 120;
+const CELL_PX = 48;
+const MAX_DRAW_POINTS = 200;
+const DRAW_BOUND = 300;
+const DEFAULT_GRID_WU = 20;
+const drawingLayers = {
+  route: { label: "Route", points: [], undo: [], color: "planned-route" },
+  left: { label: "Left edge", points: [], undo: [], color: "corridor-left" },
+  right: { label: "Right edge", points: [], undo: [], color: "corridor-right" },
+};
+const draftRoute = drawingLayers.route.points;
 const feedTypes = {
   sensor: {
     suffix: ".jsonl",
@@ -16,6 +26,7 @@ const feedTypes = {
 };
 const settingsInputs = {
   duration_s: "run-duration",
+  seed: "seed",
   position_hz: "position-hz",
   speed_hz: "speed-hz",
   fault_start_s: "fault-start",
@@ -35,6 +46,9 @@ const eventLabels = {
   fault_started: "Position fault injected",
   fault_ended: "Position feed restored",
   freeze_alert: "Position freeze detected",
+  corridor_started_outside: "Started outside corridor",
+  corridor_exit: "Exited corridor",
+  corridor_enter: "Back inside corridor",
   run_finished: "Recording finished",
 };
 
@@ -49,6 +63,13 @@ function emptyView() {
 }
 
 let mode = "live";
+let drawing = false;
+let draftVisible = false;
+let activeLayer = "route";
+let gridWuPerCell = DEFAULT_GRID_WU;
+let drawingPointer = null;
+let clearedDrawing = null;
+let keyboardPoint = null;
 let live = emptyView();
 let replay = emptyView();
 let stream = null;
@@ -112,27 +133,110 @@ function setupCanvas(element) {
   return { context, width, height };
 }
 
+function traceLine(ctx, points, toX, toY) {
+  for (const [x, y] of points) ctx.lineTo(toX(x), toY(y));
+}
+
+function orientDraftEdge(points, route) {
+  if (points.length < 2 || route.length < 2) return points;
+  const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+  const start = route[0], end = route.at(-1);
+  const forward = distance(points[0], start) + distance(points.at(-1), end);
+  const reverse = distance(points[0], end) + distance(points.at(-1), start);
+  return reverse < forward ? points.slice().reverse() : points;
+}
+
+function drawCorridor(ctx, left, right, toX, toY) {
+  if (left.length >= 2 && right.length >= 2) {
+    ctx.beginPath();
+    traceLine(ctx, left, toX, toY);
+    traceLine(ctx, right.slice().reverse(), toX, toY);
+    ctx.closePath();
+    ctx.globalAlpha = 0.14;
+    ctx.fillStyle = color("corridor-left");
+    ctx.fill("evenodd");
+    ctx.globalAlpha = 1;
+    ctx.beginPath();
+    for (const index of [0, -1]) {
+      const a = left.at(index), b = right.at(index);
+      ctx.moveTo(toX(a[0]), toY(a[1]));
+      ctx.lineTo(toX(b[0]), toY(b[1]));
+    }
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = color("center");
+    ctx.setLineDash([3, 4]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  for (const [points, name] of [[left, "corridor-left"], [right, "corridor-right"]]) {
+    if (!points.length) continue;
+    ctx.beginPath();
+    traceLine(ctx, points, toX, toY);
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = color(name);
+    ctx.stroke();
+    const [x, y] = points.at(-1);
+    ctx.beginPath();
+    ctx.arc(toX(x), toY(y), 2.4, 0, Math.PI * 2);
+    ctx.fillStyle = color(name);
+    ctx.fill();
+  }
+}
+
+function drawGridCoordinates(ctx, width, height, step, toX, toY) {
+  const originX = toX(0), originY = toY(0);
+  ctx.save();
+  ctx.fillStyle = color("dim");
+  ctx.font = "11px " + getComputedStyle(document.documentElement).getPropertyValue("--mono");
+  ctx.textAlign = "center";
+  ctx.textBaseline = "top";
+  for (let col = Math.ceil((28 - originX) / CELL_PX); originX + col * CELL_PX < width - 18; col++) {
+    ctx.fillText(String(col * step), originX + col * CELL_PX, 7);
+  }
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  for (let row = Math.ceil((24 - originY) / CELL_PX); originY + row * CELL_PX < height - 10; row++) {
+    ctx.fillText(String(-row * step), 7, originY + row * CELL_PX);
+  }
+  ctx.restore();
+}
+
 function drawMap(view) {
   const { context: ctx, width, height } = setupCanvas($("map"));
   if (width === 0 || height === 0) return;
+  const showingDraft = mode === "live" && draftVisible && !activeId;
   const track = view.meta?.track ?? [];
   const trackWidth = view.meta?.track_width ?? 0;
-  const extentPoints = track.concat(view.trail);
+  const planned = showingDraft ? draftRoute : view.meta?.drawn_route ?? [];
+  const customGrid = showingDraft || planned.length > 0;
+  const trail = showingDraft ? [] : view.trail;
+  const left = showingDraft ? orientDraftEdge(drawingLayers.left.points, planned) : view.meta?.corridor?.left ?? [];
+  const right = showingDraft ? orientDraftEdge(drawingLayers.right.points, planned) : view.meta?.corridor?.right ?? [];
+  const exits = showingDraft ? [] : view.events.filter(event => event.event === "corridor_exit");
+  const extentPoints = customGrid ? planned.concat(left, right, trail) : track.concat(trail);
+  $("route-key").hidden = planned.length === 0;
+  $("corridor-key").hidden = !left.length && !right.length;
+  $("crossing-key").hidden = exits.length === 0;
   const xs = extentPoints.map(point => point.x ?? point[0]);
   const ys = extentPoints.map(point => point.y ?? point[1]);
-  const xmin = Math.min(-30, ...xs) - trackWidth;
-  const xmax = Math.max(30, ...xs) + trackWidth;
-  const ymin = Math.min(-30, ...ys) - trackWidth;
-  const ymax = Math.max(30, ...ys) + trackWidth;
-  const scale = track.length ? Math.min((width - 42) / (xmax - xmin), (height - 40) / (ymax - ymin)) : 1;
-  const toX = x => width / 2 + (x - (xmin + xmax) / 2) * scale;
-  const toY = y => height / 2 - (y - (ymin + ymax) / 2) * scale;
-  const grid = track.length ? [10, 20, 50, 100, 200].find(step => step * scale >= 31) ?? 200 : 44;
-  $("grid-scale").textContent = track.length ? grid + " wu / cell" : "";
+  const padding = customGrid ? 4 : trackWidth;
+  const minSpan = customGrid ? 0.5 : 30;
+  const xmin = (xs.length ? Math.min(...xs) : -minSpan) - padding;
+  const xmax = (xs.length ? Math.max(...xs) : minSpan) + padding;
+  const ymin = (ys.length ? Math.min(...ys) : -minSpan) - padding;
+  const ymax = (ys.length ? Math.max(...ys) : minSpan) + padding;
+  const fit = Math.min(Math.max(20, width - 42) / (xmax - xmin), Math.max(20, height - 40) / (ymax - ymin));
+  const gridWu = showingDraft ? gridWuPerCell : view.meta?.grid_wu_per_cell ?? DEFAULT_GRID_WU;
+  const scale = showingDraft ? CELL_PX / gridWu : customGrid ? Math.min(fit, CELL_PX / gridWu) : track.length ? fit : 1;
+  const toX = x => width / 2 + (x - (showingDraft ? 0 : (xmin + xmax) / 2)) * scale;
+  const toY = y => height / 2 - (y - (showingDraft ? 0 : (ymin + ymax) / 2)) * scale;
+  const grid = customGrid ? gridWu * Math.max(1, Math.ceil(12 / (gridWu * scale)))
+    : track.length ? [10, 20, 50, 100, 200].find(step => step * scale >= 31) ?? 200 : 44;
+  $("grid-scale").textContent = !drawing && (customGrid || track.length) ? grid + " WU / cell" : "";
   ctx.strokeStyle = color("grid");
   ctx.lineWidth = 1;
   ctx.beginPath();
-  const gridPixels = Math.max(20, grid * scale);
+  const gridPixels = grid * scale;
   for (let x = toX(0) % gridPixels; x < width; x += gridPixels) {
     ctx.moveTo(Math.round(x) + 0.5, 0);
     ctx.lineTo(Math.round(x) + 0.5, height);
@@ -142,43 +246,95 @@ function drawMap(view) {
     ctx.lineTo(width, Math.round(y) + 0.5);
   }
   ctx.stroke();
-  if (!track.length) return;
 
   ctx.lineJoin = "round";
   ctx.lineCap = "round";
-  ctx.beginPath();
-  for (const [x, y] of track) ctx.lineTo(toX(x), toY(y));
-  ctx.closePath();
-  const roadWidth = Math.max(7, trackWidth * scale);
-  ctx.lineWidth = roadWidth + 2;
-  ctx.strokeStyle = color("road-rim");
-  ctx.stroke();
-  ctx.lineWidth = roadWidth;
-  ctx.strokeStyle = color("road");
-  ctx.stroke();
-  ctx.setLineDash([3, 6]);
-  ctx.lineWidth = 1;
-  ctx.strokeStyle = color("center");
-  ctx.stroke();
-  ctx.setLineDash([]);
-
-  if (view.trail.length > 1) {
+  if (!customGrid && track.length) {
     ctx.beginPath();
-    for (const point of view.trail) ctx.lineTo(toX(point.x), toY(point.y));
+    for (const [x, y] of track) ctx.lineTo(toX(x), toY(y));
+    ctx.closePath();
+    const roadWidth = Math.max(7, trackWidth * scale);
+    ctx.lineWidth = roadWidth + 2;
+    ctx.strokeStyle = color("road-rim");
+    ctx.stroke();
+    ctx.lineWidth = roadWidth;
+    ctx.strokeStyle = color("road");
+    ctx.stroke();
+    ctx.setLineDash([3, 6]);
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = color("center");
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  if (showingDraft && drawing) {
+    ctx.strokeStyle = color("center");
+    ctx.lineWidth = 1;
+    ctx.setLineDash([3, 4]);
+    ctx.strokeRect(toX(-DRAW_BOUND), toY(DRAW_BOUND), DRAW_BOUND * 2 * scale, DRAW_BOUND * 2 * scale);
+    ctx.setLineDash([]);
+    drawGridCoordinates(ctx, width, height, gridWu, toX, toY);
+  }
+  drawCorridor(ctx, left, right, toX, toY);
+
+  if (planned.length) {
+    ctx.beginPath();
+    for (const [x, y] of planned) ctx.lineTo(toX(x), toY(y));
+    ctx.strokeStyle = color("planned-route");
+    ctx.lineWidth = 2.3;
+    ctx.setLineDash([6, 4]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    const [startX, startY] = planned[0];
+    ctx.beginPath();
+    ctx.arc(toX(startX), toY(startY), 4, 0, Math.PI * 2);
+    ctx.fillStyle = color("planned-route");
+    ctx.fill();
+    if (planned.length > 1) {
+      const [endX, endY] = planned.at(-1);
+      ctx.strokeRect(toX(endX) - 4, toY(endY) - 4, 8, 8);
+    }
+  }
+  if (drawing && showingDraft && keyboardPoint) {
+    const x = toX(keyboardPoint[0]);
+    const y = toY(keyboardPoint[1]);
+    ctx.beginPath();
+    ctx.moveTo(x - 5, y);
+    ctx.lineTo(x + 5, y);
+    ctx.moveTo(x, y - 5);
+    ctx.lineTo(x, y + 5);
+    ctx.strokeStyle = color(drawingLayers[activeLayer].color);
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  }
+  if (trail.length > 1) {
+    ctx.beginPath();
+    for (const point of trail) ctx.lineTo(toX(point.x), toY(point.y));
     ctx.globalAlpha = 0.64;
     ctx.lineWidth = 2;
     ctx.strokeStyle = color("mint");
     ctx.stroke();
     ctx.globalAlpha = 1;
   }
-  if (view.position) {
+  for (const exit of exits) {
+    const x = toX(exit.x), y = toY(exit.y);
+    ctx.beginPath();
+    ctx.moveTo(x, y - 4);
+    ctx.lineTo(x + 4, y);
+    ctx.lineTo(x, y + 4);
+    ctx.lineTo(x - 4, y);
+    ctx.closePath();
+    ctx.fillStyle = color("amber");
+    ctx.fill();
+  }
+  if (!showingDraft && view.position) {
     ctx.beginPath();
     ctx.arc(toX(view.position.x), toY(view.position.y), 11, 0, Math.PI * 2);
     ctx.lineWidth = 1.6;
     ctx.strokeStyle = color("amber");
     ctx.stroke();
   }
-  if (view.pose) {
+  if (!showingDraft && view.pose) {
     ctx.save();
     ctx.translate(toX(view.pose.x), toY(view.pose.y));
     ctx.rotate(-view.pose.heading_rad);
@@ -195,6 +351,141 @@ function drawMap(view) {
     ctx.fill();
     ctx.restore();
   }
+}
+
+function updateRouteControls() {
+  const isLive = mode === "live";
+  const map = $("map");
+  const draw = $("draw-route");
+  const layer = drawingLayers[activeLayer];
+  $("route-tools").hidden = !isLive;
+  $("drawing-tools").hidden = !isLive || !drawing;
+  draw.disabled = activeId !== null || $("start").disabled;
+  draw.textContent = drawing ? "Done drawing" : "Draw route";
+  draw.setAttribute("aria-pressed", String(drawing));
+  for (const button of $("drawing-tools").querySelectorAll("[data-layer]")) {
+    button.setAttribute("aria-pressed", String(button.dataset.layer === activeLayer));
+    button.disabled = button.dataset.layer !== "route" && draftRoute.length < 2
+      && drawingLayers[button.dataset.layer].points.length === 0;
+  }
+  const undo = $("undo-route");
+  undo.disabled = !clearedDrawing && !layer.undo.length;
+  undo.textContent = clearedDrawing ? "Undo clear" : "Undo";
+  $("clear-route").disabled = !layer.points.length;
+  $("clear-drawing").disabled = !draftRoute.length && !hasDrawnEdges();
+  map.dataset.drawing = String(drawing && isLive);
+  map.tabIndex = drawing && isLive ? 0 : -1;
+  map.setAttribute("aria-label", drawing && isLive
+    ? layer.label + " drawing canvas. Use arrow keys to move and Enter to add a point."
+    : "Top-down route grid with simulator car, position report, and path");
+  const hint = $("route-hint");
+  hint.hidden = !isLive || !draftVisible;
+  if (drawing) {
+    const help = activeLayer === "route" ? "Click points or drag the route. The car starts at the first point."
+      : "Draw this edge from the start toward the finish, past both route ends.";
+    hint.textContent = layer.points.length === MAX_DRAW_POINTS
+      ? "Point limit reached. Undo a stroke to make more room."
+      : help + " " + layer.points.length + " points.";
+  } else if (draftRoute.length === 1) {
+    hint.textContent = "Add another route point before starting the drive.";
+  } else if (draftRoute.length) {
+    hint.textContent = draftRoute.length + " route points" + (hasDrawnEdges() ? " · Corridor edges saved with the drive" : "");
+  } else {
+    hint.textContent = "The next drive follows the seeded track.";
+  }
+}
+
+function hasDrawnEdges() {
+  return drawingLayers.left.points.length > 0 || drawingLayers.right.points.length > 0;
+}
+
+function finishDrawingStroke() {
+  if (!drawingPointer) return;
+  const { layer, startIndex } = drawingPointer;
+  if (layer.points.length > startIndex) layer.undo.push(startIndex);
+  drawingPointer = null;
+}
+
+function setDrawing(next) {
+  finishDrawingStroke();
+  drawing = next;
+  keyboardPoint = null;
+  if (drawing) {
+    draftVisible = true;
+    if (draftRoute.length < 2) activeLayer = "route";
+    error();
+  }
+  updateRouteControls();
+  if (drawing) $("map").focus({ preventScroll: true });
+  paintSoon();
+}
+
+function addRoutePoint(point, spacing) {
+  const { points } = drawingLayers[activeLayer];
+  if (points.length >= MAX_DRAW_POINTS) return false;
+  const bounded = point.map(value => Math.round(Math.max(-DRAW_BOUND, Math.min(DRAW_BOUND, value)) * 100) / 100);
+  const previous = points.at(-1);
+  if (previous && Math.hypot(bounded[0] - previous[0], bounded[1] - previous[1]) < spacing) return false;
+  clearedDrawing = null;
+  points.push(bounded);
+  updateRouteControls();
+  paintSoon();
+  return true;
+}
+
+function drawFromPointer(event, spacing) {
+  const rect = $("map").getBoundingClientRect();
+  const x = Math.max(0, Math.min(rect.width, event.clientX - rect.left));
+  const y = Math.max(0, Math.min(rect.height, event.clientY - rect.top));
+  const unitsPerPixel = gridWuPerCell / CELL_PX;
+  addRoutePoint([(x - rect.width / 2) * unitsPerPixel, (rect.height / 2 - y) * unitsPerPixel], spacing);
+}
+
+function startRouteStroke(event) {
+  if (!drawing || event.button !== 0 || drawingPointer) return;
+  event.preventDefault();
+  keyboardPoint = null;
+  const layer = drawingLayers[activeLayer];
+  drawingPointer = { id: event.pointerId, layer, startIndex: layer.points.length };
+  $("map").setPointerCapture(event.pointerId);
+  drawFromPointer(event, 1);
+}
+
+function extendRouteStroke(event) {
+  if (drawingPointer?.id === event.pointerId) drawFromPointer(event, 2);
+}
+
+function endRouteStroke(event) {
+  if (drawingPointer?.id !== event.pointerId) return;
+  if (event.type === "pointerup") drawFromPointer(event, 1);
+  finishDrawingStroke();
+  updateRouteControls();
+}
+
+function drawWithKeyboard(event) {
+  if (!drawing) return;
+  if (event.key === "Escape") {
+    setDrawing(false);
+    $("draw-route").focus();
+    return;
+  }
+  const offsets = { ArrowUp: [0, 1], ArrowDown: [0, -1], ArrowLeft: [-1, 0], ArrowRight: [1, 0] };
+  const offset = offsets[event.key];
+  const place = event.key === "Enter" || event.key === " ";
+  if (!offset && !place) return;
+  event.preventDefault();
+  const layer = drawingLayers[activeLayer];
+  keyboardPoint ??= [...(layer.points.at(-1) ?? [0, 0])];
+  if (offset) {
+    keyboardPoint = keyboardPoint.map((value, i) =>
+      Math.max(-DRAW_BOUND, Math.min(DRAW_BOUND, value + offset[i] * gridWuPerCell / 4))
+    );
+  } else {
+    const index = layer.points.length;
+    if (addRoutePoint(keyboardPoint, 1)) layer.undo.push(index);
+    updateRouteControls();
+  }
+  paintSoon();
 }
 
 function drawSpeed(view) {
@@ -313,8 +604,9 @@ function paint() {
   if (mode === "compare") return;
   const view = mode === "live" ? live : replay;
   paintFeed(view);
-  $("map-empty").hidden = Boolean(view.meta);
-  $("map-empty").textContent = mode === "live" ? "Start a drive to load the track." : "Choose a recording to load the track.";
+  const showingDraft = mode === "live" && draftVisible && !activeId;
+  $("map-empty").hidden = showingDraft || Boolean(view.meta);
+  $("map-empty").textContent = mode === "live" ? "Start a drive or draw a route." : "Choose a recording to load the track.";
   $("sample-rate").textContent = view.meta ? view.meta.position_hz + " Hz position / " + view.meta.speed_hz + " Hz speed" : "";
   $("speed").textContent = fixed(view.speed, 1);
   const target = mode === "live" && view.meta ? " / " + view.meta.duration_s : "";
@@ -323,7 +615,8 @@ function paint() {
   $("position").textContent = view.position ? fixed(view.position.x, 1) + ", " + fixed(view.position.y, 1) + " wu" : "—";
   $("change").textContent = view.change == null ? "—" : fixed(view.change) + " wu";
   $("arrival").textContent = view.lastSample ? fixed(view.lastSample.received_elapsed_s, 3) + " s" : "—";
-  const runTitle = view.meta ? scenarioNames[view.meta.scenario] + " · seed " + view.meta.seed + " · " + view.meta.run_id : "No recording selected";
+  const routeName = view.meta?.drawn_route ? "Drawn route" : "Seed " + view.meta?.seed;
+  const runTitle = view.meta ? scenarioNames[view.meta.scenario] + " · " + routeName + " · " + view.meta.run_id : "No recording selected";
   $("run-label").textContent = runTitle;
   const labels = view.events.map(event => event.event + "/" + event.sim_time_s + "/" + event.reason).join("|");
   if (eventList !== labels) {
@@ -333,10 +626,12 @@ function paint() {
       const time = document.createElement("time");
       const label = document.createElement("span");
       time.textContent = fixed(event.sim_time_s ?? 0, 1) + " s";
-      label.textContent = event.event === "run_finished" && event.reason === "stopped"
-        ? "Drive ended early · recording saved"
-        : eventLabels[event.event];
-      listItem.classList.toggle("alert", event.event === "freeze_alert");
+      const finishLabels = { stopped: "Drive ended early · recording saved", route_completed: "Drawn route completed" };
+      const boundaryNames = { left: "left edge", right: "right edge", start: "start cap", finish: "finish cap" };
+      const caption = (event.event === "run_finished" && finishLabels[event.reason]) || eventLabels[event.event];
+      label.textContent = event.boundary && boundaryNames[event.boundary]
+        ? caption + " · " + boundaryNames[event.boundary] : caption;
+      listItem.classList.toggle("alert", ["freeze_alert", "corridor_exit", "corridor_started_outside"].includes(event.event));
       listItem.append(time, label);
       return listItem;
     });
@@ -391,6 +686,8 @@ function showMode(next) {
   $("live-feed").hidden = isCompare;
   $("feed-title").textContent = isLive ? "Live feed" : "Recording feed";
   $("run-footer").hidden = isCompare;
+  if (!isLive && drawing) setDrawing(false);
+  updateRouteControls();
   error();
   if (!isReplay) setPlaying(false);
   if (isLive) {
@@ -422,7 +719,8 @@ async function refreshCatalog(preferredReplayId = "") {
     const previous = id === "recordings" && preferredReplayId ? preferredReplayId : picker.value;
     picker.replaceChildren(new Option(catalog.runs.length ? "Choose a recording" : "No saved recordings", ""));
     for (const run of catalog.runs) {
-      picker.add(new Option(scenarioNames[run.scenario] + " · seed " + run.seed + " · " + run.id, run.id));
+      const routeLabel = run.drawn_route ? "drawn route" : "seed " + run.seed;
+      picker.add(new Option(scenarioNames[run.scenario] + " · " + routeLabel + " · " + run.id, run.id));
     }
     const preserve = (id === "recordings" || manuallySelected.has(id)) &&
       catalog.runs.some(run => run.id === previous);
@@ -452,14 +750,16 @@ function showComparison(first, second) {
     ["False alerts", run => run.false_alert_count],
     ["Detection result", run => outcomeLabels[run.outcome]],
     ["Scenario", run => scenarioNames[run.scenario]],
-    ["Seed", run => run.seed],
+    ["Route", run => run.drawn_route ? "Drawn route" : "Seeded track · " + run.seed],
+    ["Corridor exits", run => run.corridor_exits ?? "—"],
+    ["Time outside corridor", run => run.corridor_outside_s == null ? "—" : fixed(run.corridor_outside_s) + " s"],
     ["Position rate", run => run.position_hz + " Hz"],
     ["Speed rate", run => run.speed_hz + " Hz"],
     ["Requested freeze", run => faultWindow(run.requested_fault_start_s, run.requested_fault_end_s)],
     ["Observed freeze", run => faultWindow(run.observed_fault_start_s, run.observed_fault_end_s)],
     ["Run duration", run => fixed(run.planned_duration_s, 0) + " s"],
     ["Recorded time", run => run.recorded_duration_s == null ? "—" : fixed(run.recorded_duration_s) + " s"],
-    ["Capture", run => run.finish_reason === "duration" ? "Full run" : "Ended early"],
+    ["Capture", run => ({ duration: "Full run", route_completed: "Route completed" })[run.finish_reason] ?? "Ended early"],
   ];
   const rows = metrics.map(([label, value], index) => {
     const row = document.createElement("tr");
@@ -519,6 +819,8 @@ function watch(runId) {
   endingRun = false;
   $("start").disabled = true;
   $("end-drive").disabled = false;
+  draftVisible = false;
+  setDrawing(false);
   paintSoon();
   if (mode === "live") updateStatus("Recording", "capture");
   stream = new EventSource("/api/runs/" + runId + "/live");
@@ -539,6 +841,7 @@ function watch(runId) {
     endingRun = false;
     $("start").disabled = false;
     $("end-drive").disabled = true;
+    updateRouteControls();
     paintSoon();
     if (mode === "live") {
       const status = live.finish?.reason === "stopped" ? "Partial run saved" : live.finish ? "Recorded" : "Capture failed";
@@ -556,6 +859,7 @@ function watch(runId) {
       endingRun = false;
       $("start").disabled = false;
       $("end-drive").disabled = true;
+      updateRouteControls();
       if (mode === "live") updateStatus("Stream ended", "notice");
     } else if (mode === "live") {
       updateStatus("Reconnecting", "notice");
@@ -584,6 +888,9 @@ function updateFaultBounds() {
 
 function openSettings() {
   for (const [key, id] of Object.entries(settingsInputs)) $(id).value = runSettings[key];
+  const seeded = !drawing && !draftRoute.length;
+  $("seed-field").hidden = !seeded;
+  $("seed").disabled = !seeded;
   updateFaultSettings();
   updateFaultBounds();
   $("settings-dialog").showModal();
@@ -621,13 +928,28 @@ async function start(event) {
   event.preventDefault();
   error();
   const scenario = $("scenario").value;
-  const { fault_start_s, fault_end_s, ...settings } = runSettings;
+  const left = drawingLayers.left.points, right = drawingLayers.right.points;
+  if (hasDrawnEdges() && (draftRoute.length < 2 || left.length < 2 || right.length < 2)) {
+    error("Draw the route and both edges, or clear both edges to drive the route alone.");
+    return;
+  }
+  if (draftRoute.length === 1 || (drawing && !draftRoute.length)) {
+    error("Draw at least two points, or finish editing with an empty route to use the seeded track.");
+    return;
+  }
+  if (draftRoute.length && !$("drawing-grid-wu").validity.valid) {
+    setDrawing(true);
+    $("drawing-grid-wu").reportValidity();
+    return;
+  }
+  const { seed, fault_start_s, fault_end_s, ...settings } = runSettings;
   if (scenario === "freeze" && fault_end_s > settings.duration_s) {
     openSettings();
     $("settings-form").reportValidity();
     return;
   }
   $("start").disabled = true;
+  setDrawing(false);
   updateStatus("Starting");
   try {
     const result = await request("/api/runs", {
@@ -636,13 +958,15 @@ async function start(event) {
       body: JSON.stringify({
         ...settings,
         scenario,
-        seed: Number($("seed").value),
+        ...(draftRoute.length ? { route: draftRoute, grid_wu_per_cell: gridWuPerCell } : { seed }),
+        ...(hasDrawnEdges() ? { left_edge: left, right_edge: right } : {}),
         ...(scenario === "freeze" ? { fault_start_s, fault_end_s } : {}),
       }),
     });
     watch((await result.json()).id);
   } catch (problem) {
     $("start").disabled = false;
+    updateRouteControls();
     updateStatus("Ready");
     error(problem.message);
   }
@@ -733,6 +1057,69 @@ function setPlaying(next) {
   }
 }
 
+$("draw-route").addEventListener("click", () => {
+  if (drawing && !$("drawing-grid-wu").reportValidity()) return;
+  setDrawing(!drawing);
+});
+for (const button of $("drawing-tools").querySelectorAll("[data-layer]")) {
+  button.addEventListener("click", () => {
+    finishDrawingStroke();
+    activeLayer = button.dataset.layer;
+    keyboardPoint = null;
+    updateRouteControls();
+    $("map").focus({ preventScroll: true });
+    paintSoon();
+  });
+}
+$("undo-route").addEventListener("click", () => {
+  if (clearedDrawing) {
+    for (const [key, saved] of Object.entries(clearedDrawing.layers)) {
+      drawingLayers[key].points.push(...saved.points);
+      drawingLayers[key].undo.push(...saved.undo);
+    }
+    activeLayer = clearedDrawing.activeLayer;
+    clearedDrawing = null;
+  } else {
+    const layer = drawingLayers[activeLayer];
+    const previousLength = layer.undo.pop();
+    if (previousLength !== undefined) layer.points.length = previousLength;
+  }
+  keyboardPoint = null;
+  updateRouteControls();
+  paintSoon();
+});
+$("clear-drawing").addEventListener("click", () => {
+  finishDrawingStroke();
+  clearedDrawing = {
+    activeLayer,
+    layers: Object.fromEntries(Object.entries(drawingLayers).map(([key, layer]) => [
+      key, { points: layer.points.splice(0), undo: layer.undo.splice(0) },
+    ])),
+  };
+  activeLayer = "route";
+  keyboardPoint = null;
+  updateRouteControls();
+  $("undo-route").focus({ preventScroll: true });
+  paintSoon();
+});
+$("clear-route").addEventListener("click", () => {
+  const layer = drawingLayers[activeLayer];
+  layer.points.length = 0;
+  layer.undo.length = 0;
+  keyboardPoint = null;
+  updateRouteControls();
+  paintSoon();
+});
+$("drawing-grid-wu").addEventListener("input", event => {
+  if (!event.target.validity.valid) return;
+  gridWuPerCell = event.target.valueAsNumber;
+  paintSoon();
+});
+$("map").addEventListener("pointerdown", startRouteStroke);
+$("map").addEventListener("pointermove", extendRouteStroke);
+$("map").addEventListener("pointerup", endRouteStroke);
+$("map").addEventListener("lostpointercapture", endRouteStroke);
+$("map").addEventListener("keydown", drawWithKeyboard);
 $("live-controls").addEventListener("submit", start);
 $("end-drive").addEventListener("click", endDrive);
 $("settings-open").addEventListener("click", openSettings);

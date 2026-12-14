@@ -33,9 +33,6 @@
             <option value="freeze">Freeze position sensor</option>
           </select>
         </label>
-        <label class="seed-control">Seed
-          <input id="seed" type="number" min="0" max="999999" value="42" required>
-        </label>
         <div class="settings-control">
           <span class="settings-summary mono" id="settings-summary">16 s · Position 10 Hz · Speed 25 Hz</span>
           <button id="settings-open" type="button" aria-haspopup="dialog">Run settings</button>
@@ -57,6 +54,9 @@
         <div class="experiment-settings">
           <label>Duration (s)
             <input id="run-duration" type="number" min="1" max="120" value="16" required autofocus>
+          </label>
+          <label id="seed-field">Seeded track seed
+            <input id="seed" type="number" min="0" max="999999" value="42" required>
           </label>
           <label>Position rate (Hz)
             <input id="position-hz" type="number" min="1" max="50" value="10" required>
@@ -105,16 +105,38 @@
       <section class="panel route-panel" aria-labelledby="route-title">
         <div class="panel-header">
           <h2 id="route-title">Route grid</h2>
+          <div class="route-tools" id="route-tools">
+            <button id="draw-route" type="button" aria-pressed="false">Draw route</button>
+          </div>
           <span id="grid-scale" class="mono subtle"></span>
+        </div>
+        <div class="drawing-tools" id="drawing-tools" hidden>
+          <div class="drawing-layers" role="group" aria-label="Drawing tool">
+            <button type="button" data-layer="route" aria-pressed="true">Route</button>
+            <button type="button" data-layer="left" aria-pressed="false">Left edge</button>
+            <button type="button" data-layer="right" aria-pressed="false">Right edge</button>
+          </div>
+          <label class="drawing-scale">WU per cell
+            <input id="drawing-grid-wu" type="number" min="5" max="100" step="1" value="20" required>
+          </label>
+          <div class="drawing-layers">
+            <button id="undo-route" type="button">Undo</button>
+            <button id="clear-route" type="button">Clear line</button>
+            <button id="clear-drawing" type="button">Clear drawing</button>
+          </div>
         </div>
         <div class="map">
           <canvas id="map" role="img" aria-label="Top-down route grid with simulator car, position report, and path"></canvas>
           <p id="map-empty">Start a drive to load the track.</p>
         </div>
+        <p class="route-hint subtle" id="route-hint" hidden></p>
         <div class="map-key">
           <span><i class="vehicle-key"></i>Simulator car</span>
           <span><i class="sensor-key"></i>Reported position</span>
           <span><i class="trail-key"></i>Driven path</span>
+          <span id="route-key" hidden><i class="route-key"></i>Drawn route</span>
+          <span id="corridor-key" hidden><i class="corridor-key"></i>Corridor</span>
+          <span id="crossing-key" hidden><i class="crossing-key"></i>Corridor exit</span>
         </div>
         <div class="playback" id="playback" hidden>
           <button type="button" id="play">Play</button>

@@ -1,12 +1,13 @@
 import json
 import math
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
-from simulator import CarRacing
+from corridor import Corridor, CorridorMonitor
+from simulator import CarRacing, normalize_route
 
 SCENARIOS = {"drive": "Healthy drive", "stop": "Brake to a stop", "freeze": "Freeze position sensor"}
 DEFAULT_DURATION_S = 16
@@ -17,6 +18,7 @@ DEFAULT_SEED = 42
 SIMULATION_HZ = 50
 DEFAULT_POSITION_HZ = 10
 DEFAULT_SPEED_HZ = 25
+DEFAULT_GRID_WU = 20
 
 
 @dataclass(frozen=True)
@@ -26,6 +28,11 @@ class ExperimentSettings:
     fault_start_s: float = FREEZE_START_S
     fault_end_s: float = FREEZE_END_S
     duration_s: int = DEFAULT_DURATION_S
+    route: tuple[tuple[float, float], ...] | None = None
+    left_edge: tuple[tuple[float, float], ...] | None = None
+    right_edge: tuple[tuple[float, float], ...] | None = None
+    grid_wu_per_cell: int = DEFAULT_GRID_WU
+    corridor: Corridor | None = field(init=False, default=None, repr=False, compare=False)
 
     def __post_init__(self):
         for name, rate in (("Position", self.position_hz), ("Speed", self.speed_hz)):
@@ -37,6 +44,18 @@ class ExperimentSettings:
             0 < self.fault_start_s < self.fault_end_s <= MAX_DURATION_S
         ):
             raise ValueError(f"Choose a fault window with 0 < start < end ≤ {MAX_DURATION_S} s.")
+
+        if type(self.grid_wu_per_cell) is not int or not 5 <= self.grid_wu_per_cell <= 100:
+            raise ValueError("Grid scale must be a whole number from 5 to 100 world units per cell.")
+        route = normalize_route(self.route)
+        object.__setattr__(self, "route", route)
+        if self.left_edge is not None or self.right_edge is not None:
+            if route is None or self.left_edge is None or self.right_edge is None:
+                raise ValueError("Draw a route and both corridor edges.")
+            corridor = Corridor(self.left_edge, self.right_edge, route)
+            object.__setattr__(self, "left_edge", corridor.left)
+            object.__setattr__(self, "right_edge", corridor.right)
+            object.__setattr__(self, "corridor", corridor)
 
     def validate_scenario(self, scenario):
         if scenario == "freeze" and self.fault_end_s > self.duration_s:
@@ -108,13 +127,14 @@ def record_run(directory, run_id, scenario, seed, publish=None, paced=True, canc
     settings = settings if settings is not None else ExperimentSettings()
     settings.validate_scenario(scenario)
     directory.mkdir(parents=True, exist_ok=True)
-    simulator = CarRacing(seed)
+    simulator = CarRacing(seed, settings.route)
     try:
         with (directory / f"{run_id}.jsonl").open("x", encoding="utf-8", buffering=1) as data, (
             directory / f"{run_id}.truth.jsonl"
         ).open("x", encoding="utf-8", buffering=1) as truth:
             playback = {"record": data, "truth": truth}
             monitor = FreezeMonitor()
+            corridor = CorridorMonitor(settings.corridor) if settings.corridor is not None else None
             alerts = 0
             clock_start = time.monotonic()
 
@@ -155,12 +175,17 @@ def record_run(directory, run_id, scenario, seed, publish=None, paced=True, canc
                 "duration_s": settings.duration_s,
                 "track": simulator.track,
                 "track_width": simulator.track_width,
+                **({
+                    "drawn_route": settings.route,
+                    "grid_wu_per_cell": settings.grid_wu_per_cell,
+                } if settings.route is not None else {}),
+                **({"corridor": {"left": settings.left_edge, "right": settings.right_edge}} if corridor else {}),
             })
             position = None
             position_held = False
             reason = "duration"
             last_frame = 0
-            terminated = False
+            finish_reason = None
             final_frame = simulator.hz * settings.duration_s
             for frame in range(final_frame + 1):
                 # Save the initial pose even if End drive arrives during setup.
@@ -177,10 +202,13 @@ def record_run(directory, run_id, scenario, seed, publish=None, paced=True, canc
                     else:
                         time.sleep(wait)
                 if frame:
-                    terminated = simulator.step(stop=scenario == "stop" and sim_time >= 7)
+                    finish_reason = simulator.step(stop=scenario == "stop" and sim_time >= 7)
                 last_frame = frame
                 pose = simulator.pose()
                 sample("simulator_truth", pose, "truth")
+                if corridor is not None:
+                    for crossing in corridor.observe(pose, sim_time):
+                        emit("record", {"frame": frame, "elapsed_s": elapsed(), **crossing})
                 if sample_due(frame, settings.speed_hz, simulator.hz):
                     monitor.observe(sample("speed", {"speed": pose["speed"]}))
                 if sample_due(frame, settings.position_hz, simulator.hz):
@@ -199,8 +227,8 @@ def record_run(directory, run_id, scenario, seed, publish=None, paced=True, canc
                     if alert is not None:
                         emit("record", alert)
                         alerts += 1
-                if terminated and frame < final_frame:
-                    reason = "episode_ended"
+                if finish_reason == "route_completed" or (finish_reason and frame < final_frame):
+                    reason = finish_reason
                     break
 
             return emit("record", {
@@ -210,6 +238,10 @@ def record_run(directory, run_id, scenario, seed, publish=None, paced=True, canc
                 "elapsed_s": elapsed(),
                 "reason": reason,
                 "alert_count": alerts,
+                **({
+                    "corridor_exits": corridor.exits,
+                    "corridor_outside_s": round(corridor.outside_s, 6),
+                } if corridor else {}),
             })
     finally:
         simulator.close()
@@ -270,6 +302,9 @@ def evaluate(path: Path):
         "observed_fault_end_s": finish,
         "outcome": outcome,
         "finish_reason": completion.get("reason"),
+        "drawn_route": bool(metadata.get("drawn_route")),
+        "corridor_exits": completion.get("corridor_exits"),
+        "corridor_outside_s": completion.get("corridor_outside_s"),
         "planned_duration_s": metadata.get("duration_s", DEFAULT_DURATION_S),
         "recorded_duration_s": completion.get("sim_time_s"),
         "first_alert_s": alerts[0] if alerts else None,

@@ -9,6 +9,9 @@
   --mint: #71e7c5;
   --mint-ink: #102720;
   --amber: #ffcd82;
+  --planned-route: #b5b9ff;
+  --corridor-left: #79c9e9;
+  --corridor-right: #f4a5c3;
   --map: #111d28;
   --grid: #253947;
   --road-rim: #455866;
@@ -78,7 +81,6 @@ ul { margin: 0; padding: 0; }
 #end-drive:enabled { border-color: var(--amber); color: var(--amber); }
 #replay-controls label { max-width: min(390px, 44vw); min-width: 0; }
 .controls label { display: grid; gap: 5px; color: var(--dim); font-size: 0.73rem; }
-.seed-control { width: 82px; }
 .settings-control { display: grid; gap: 5px; min-width: 0; justify-items: start; }
 .settings-summary { color: var(--dim); font-size: 0.7rem; }
 .settings-dialog {
@@ -165,6 +167,23 @@ ul { margin: 0; padding: 0; }
 .feed-count { font-size: 0.68rem; }
 .map { position: relative; height: var(--map-height); background: var(--map); }
 .map canvas { width: 100%; height: 100%; display: block; }
+.map canvas[data-drawing="true"] { touch-action: none; cursor: crosshair; }
+.map canvas:focus-visible { outline-offset: -2px; }
+.route-tools { display: flex; flex-wrap: wrap; justify-content: end; gap: 5px; margin-left: auto; }
+.route-tools button { min-height: 29px; padding-inline: 8px; font-size: 0.72rem; }
+.route-tools button[aria-pressed="true"] { color: var(--planned-route); border-color: currentColor; }
+.drawing-tools {
+  display: flex; align-items: center; gap: 6px 12px; flex-wrap: wrap;
+  padding: 7px 12px; border-bottom: 1px solid var(--line); background: var(--well);
+}
+.drawing-layers { display: flex; flex-wrap: wrap; gap: 4px; }
+.drawing-layers button { min-height: 29px; padding-inline: 7px; font-size: 0.72rem; }
+.drawing-layers button[aria-pressed="true"] { color: var(--planned-route); border-color: currentColor; }
+.drawing-layers button[data-layer="left"][aria-pressed="true"] { color: var(--corridor-left); }
+.drawing-layers button[data-layer="right"][aria-pressed="true"] { color: var(--corridor-right); }
+.drawing-scale { display: flex; align-items: center; gap: 5px; font-size: 0.71rem; white-space: nowrap; color: var(--dim); }
+.drawing-scale input { width: 58px; min-height: 29px; padding-inline: 5px; }
+.route-hint { border-top: 1px solid var(--line); padding: 9px 19px; font-size: 0.76rem; }
 .map p {
   position: absolute; inset: 0; display: grid; place-content: center;
   padding: 24px; color: var(--dim); pointer-events: none; text-align: center;
@@ -175,6 +194,9 @@ ul { margin: 0; padding: 0; }
 .vehicle-key { background: var(--mint); clip-path: polygon(0 0, 100% 50%, 0 100%); }
 .sensor-key { border: 1.5px solid var(--amber); border-radius: 50%; }
 .map-key .trail-key { width: 13px; height: 2px; background: var(--mint); opacity: 0.6; }
+.map-key .route-key { width: 13px; height: 0; border-top: 2px dashed var(--planned-route); }
+.map-key .corridor-key { width: 15px; height: 6px; border-top: 1px solid var(--corridor-left); border-bottom: 1px solid var(--corridor-right); }
+.map-key .crossing-key { background: var(--amber); clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); }
 .playback { gap: 10px; padding: 12px 19px; border-top: 1px solid var(--line); }
 .playback input { min-width: 0; flex: 1; }
 .playback output { font-size: 0.72rem; white-space: nowrap; color: var(--dim); }
@@ -230,10 +252,11 @@ footer { justify-content: space-between; gap: 12px; min-height: 52px; color: var
 @media (max-width: 540px) {
   .masthead { min-height: 76px; }
   .workspace { width: calc(100% - 24px); }
-  .seed-control { width: 67px; }
   .panels { --map-height: 295px; }
   .map-key, .panel-header, .playback, .feed summary, .feed-body { padding-inline: 12px; }
   .map-key { gap: 8px 13px; }
+  .route-panel .panel-header { flex-wrap: wrap; gap: 7px; }
+  .route-hint { padding-inline: 12px; }
   .connection { text-align: right; }
   .playback { flex-wrap: wrap; }
   .playback input { flex-basis: 100px; }

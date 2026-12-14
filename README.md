@@ -26,7 +26,15 @@ Expand **Live feed** below the route grid and telemetry to see **Sensor JSONL** 
 | Brake to a stop | The car brakes at 7 seconds. The position and speed both settle. |
 | Freeze position sensor | Position values repeat from 7 to 11 seconds by default while frame numbers and timestamps advance. The speed feed and simulator car keep moving. |
 
-Switching the seed generates a different track. Keep the same seed when comparing scenarios. The car follows scripted controls around the track.
+For a seeded drive, change **Seeded track seed** in **Run settings**. Keep it fixed when comparing runs on a preset track.
+
+## Draw a route and corridor
+
+1. In **Live**, select **Draw route**. Set **WU per cell** to choose how many world units each square represents. Lower values zoom in, and the coordinate labels reflect the current scale. With **Route** selected, click waypoints or drag to draw a path. The arrow keys and **Enter** also work when the grid has focus.
+2. Select **Left edge** and **Right edge** to draw the two sides of a corridor. Draw both edges from the start toward the finish, a little past each route endpoint. The editor connects the tips to close the corridor. Use **Undo** and **Clear line** on the selected line. **Clear drawing** removes the draft route and both corridor edges together. **Undo clear** restores them until you place another point.
+3. Select **Done drawing**, then **Start drive**. The car follows the centerline, and Events records when its true position exits or re-enters the corridor. The car continues driving after a crossing. The run finishes when it reaches the final route marker or the selected duration elapses.
+
+Replay shows the saved route, corridor, and exit markers alongside the actual driven path. Compare reports corridor exits and total time outside. The corridor is a visual guide and scoring region. The scripted controller uses the centerline, and the existing Box2D surface determines vehicle grip.
 
 ## Compare two experiments
 
@@ -53,7 +61,7 @@ Each run saves two files with the same ID. Both are JSONL, with one JSON record 
 | File | What it tells you |
 | --- | --- |
 | `recordings/<run-id>.truth.jsonl` | What the simulated car actually did. It records the car's position, heading, and speed at every physics frame. The route grid uses it to draw the car. |
-| `recordings/<run-id>.jsonl` | What the sensors reported and what the monitor flagged. It includes position and speed samples, the fault window, and any alerts. |
+| `recordings/<run-id>.jsonl` | What the sensors reported and what the monitor flagged. It includes position and speed samples, the fault window, and any alerts. The start record also stores the drawn route, drawing scale, and corridor edges when present. |
 
 During a position freeze, the sensor keeps sending new messages with fresh frames and timestamps. Each message reuses the last position. Meanwhile, the simulator keeps moving the car, so its position continues to change in the truth file. Keep both files together for full dashboard replay.
 
@@ -84,6 +92,7 @@ dashboard.py     Command-line entry point
 server.py        Local dashboard, live event stream, and recording endpoints
 simulator.py     Gymnasium / Box2D adapter and scripted driving
 telemetry.py     Scenario capture, JSONL writing, freeze monitor, and evaluation
+corridor.py      Corridor geometry and crossing detection from simulator truth
 web/             Route grid, live readouts, and playback controls
 tests/           Seeded simulation and capture-to-replay regression checks
 recordings/      Generated telemetry and simulator truth
