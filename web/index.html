@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0d141c">
+  <title>CarRacing Telemetry</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/dashboard.css">
+  <script src="/dashboard.js" defer></script>
+</head>
+<body>
+  <main class="workspace">
+    <header class="masthead">
+      <div class="identity">
+        <span class="app-mark" aria-hidden="true">↗</span>
+        <div><h1>CarRacing Telemetry</h1><p>CarRacing-v3 <span aria-hidden="true">/</span> Box2D</p></div>
+      </div>
+      <div class="connection" id="connection" role="status">Ready</div>
+    </header>
+
+    <div class="toolbar">
+      <nav class="modes" aria-label="Dashboard view">
+        <button id="live-tab" type="button" aria-pressed="true">Live</button>
+        <button id="replay-tab" type="button" aria-pressed="false">Replay</button>
+        <button id="compare-tab" type="button" aria-pressed="false">Compare</button>
+      </nav>
+      <form id="live-controls" class="controls">
+        <label>Scenario
+          <select id="scenario">
+            <option value="drive">Healthy drive</option>
+            <option value="stop">Brake to a stop</option>
+            <option value="freeze">Freeze position sensor</option>
+          </select>
+        </label>
+        <label class="seed-control">Seed
+          <input id="seed" type="number" min="0" max="999999" value="42" required>
+        </label>
+        <div class="settings-control">
+          <span class="settings-summary mono" id="settings-summary">16 s · Position 10 Hz · Speed 25 Hz</span>
+          <button id="settings-open" type="button" aria-haspopup="dialog">Run settings</button>
+        </div>
+        <div class="drive-actions">
+          <button class="primary" id="start" type="submit">Start drive</button>
+          <button id="end-drive" type="button" disabled>End drive</button>
+        </div>
+      </form>
+      <div class="controls" id="replay-controls" hidden>
+        <label>Recording <select id="recordings"></select></label>
+        <a class="file-link" id="download" hidden>Download JSONL</a>
+      </div>
+    </div>
+
+    <dialog class="settings-dialog" id="settings-dialog" aria-labelledby="settings-title">
+      <form id="settings-form">
+        <h2 id="settings-title">Run settings</h2>
+        <div class="experiment-settings">
+          <label>Duration (s)
+            <input id="run-duration" type="number" min="1" max="120" value="16" required autofocus>
+          </label>
+          <label>Position rate (Hz)
+            <input id="position-hz" type="number" min="1" max="50" value="10" required>
+          </label>
+          <label>Speed rate (Hz)
+            <input id="speed-hz" type="number" min="1" max="50" value="25" required>
+          </label>
+        </div>
+        <fieldset class="fault-settings" id="fault-settings" disabled hidden>
+          <legend>Fault timing</legend>
+          <div class="experiment-settings">
+            <label>Freeze start (s)
+              <input id="fault-start" type="number" min="0.01" max="16" step="0.01" value="7" required>
+            </label>
+            <label>Freeze end (s)
+              <input id="fault-end" type="number" min="0.01" max="16" step="0.01" value="11" required>
+            </label>
+          </div>
+        </fieldset>
+        <div class="settings-actions">
+          <button id="settings-cancel" type="button">Cancel</button>
+          <button class="primary" type="submit">Apply settings</button>
+        </div>
+      </form>
+    </dialog>
+
+    <p class="error" id="error" role="alert" hidden></p>
+
+    <section class="panel compare-panel" id="comparison" aria-labelledby="compare-title" hidden>
+      <div class="panel-header"><h2 id="compare-title">Experiment comparison</h2></div>
+      <div class="compare-body">
+        <div class="compare-pickers">
+          <label>Run A<select id="compare-a"></select></label>
+          <label>Run B<select id="compare-b"></select></label>
+        </div>
+        <p id="compare-message" class="subtle" role="status"></p>
+        <table class="compare-table" id="compare-results" hidden>
+          <caption class="sr-only">Detection results and settings for the selected runs</caption>
+          <thead><tr><th scope="col">Metric</th><th scope="col">Run A</th><th scope="col">Run B</th></tr></thead>
+          <tbody id="compare-metrics"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <div class="panels" id="run-panels">
+      <section class="panel route-panel" aria-labelledby="route-title">
+        <div class="panel-header">
+          <h2 id="route-title">Route grid</h2>
+          <span id="grid-scale" class="mono subtle"></span>
+        </div>
+        <div class="map">
+          <canvas id="map" role="img" aria-label="Top-down route grid with simulator car, position report, and path"></canvas>
+          <p id="map-empty">Start a drive to load the track.</p>
+        </div>
+        <div class="map-key">
+          <span><i class="vehicle-key"></i>Simulator car</span>
+          <span><i class="sensor-key"></i>Reported position</span>
+          <span><i class="trail-key"></i>Driven path</span>
+        </div>
+        <div class="playback" id="playback" hidden>
+          <button type="button" id="play">Play</button>
+          <label for="seek" class="sr-only">Replay time</label>
+          <input type="range" id="seek" min="0" max="0" value="0" step="0.02">
+          <output id="replay-time" for="seek" class="mono">0.00 s</output>
+          <label for="rate" class="sr-only">Playback speed</label>
+          <select id="rate">
+            <option value="0.5">0.5×</option>
+            <option value="1" selected>1×</option>
+            <option value="2">2×</option>
+            <option value="4">4×</option>
+          </select>
+        </div>
+      </section>
+
+      <aside class="panel telemetry-panel" aria-labelledby="telemetry-title">
+        <div class="panel-header">
+          <h2 id="telemetry-title">Telemetry</h2>
+          <span id="sample-rate" class="mono subtle"></span>
+        </div>
+        <div class="telemetry-body">
+          <div class="speed-card">
+            <div>
+              <div class="field-label">Speed</div>
+              <output id="speed" class="speed mono">—</output>
+              <span class="subtle unit">wu/s</span>
+            </div>
+            <canvas id="speed-chart" role="img" aria-label="Recent speed in Box2D world units per second"></canvas>
+          </div>
+          <dl class="readings">
+            <div><dt>Simulation time</dt><dd id="sim-time" class="mono">—</dd></div>
+            <div><dt>Latest sensor frame</dt><dd id="frame" class="mono">—</dd></div>
+            <div><dt>Reported x, y</dt><dd id="position" class="mono">—</dd></div>
+            <div><dt>Position change</dt><dd id="change" class="mono">—</dd></div>
+            <div><dt>Collector elapsed</dt><dd id="arrival" class="mono">—</dd></div>
+          </dl>
+          <section class="events" aria-labelledby="events-title">
+            <h3 id="events-title">Events</h3>
+            <ul id="events" aria-live="polite"><li class="subtle">No events yet</li></ul>
+          </section>
+        </div>
+      </aside>
+    </div>
+    <details class="panel feed" id="live-feed">
+      <summary id="feed-title">Live feed</summary>
+      <div class="feed-body">
+        <div class="feed-tabs" role="group" aria-label="Recording stream">
+          <button id="sensor-feed-tab" type="button" aria-pressed="true">Sensor JSONL</button>
+          <button id="truth-feed-tab" type="button" aria-pressed="false">Truth JSONL</button>
+        </div>
+        <div class="feed-meta">
+          <div>
+            <p id="feed-description">Sensor reports and monitor events. Position may repeat during a freeze.</p>
+            <p class="mono subtle" id="feed-file">&lt;run-id&gt;.jsonl</p>
+          </div>
+          <a id="feed-download" hidden>Download JSONL</a>
+        </div>
+        <p class="subtle feed-empty" id="feed-empty">Start a drive to see the incoming records.</p>
+        <div class="feed-content" id="feed-content" hidden>
+          <div class="feed-scroll" id="feed-scroll" aria-label="Recent JSONL records" tabindex="0">
+            <ol id="feed-lines" class="feed-lines"></ol>
+          </div>
+          <section class="feed-inspector" aria-labelledby="feed-inspector-title">
+            <div class="feed-inspector-header">
+              <h3 id="feed-inspector-title">Latest record</h3>
+              <button id="feed-follow" type="button" hidden>Follow latest</button>
+            </div>
+            <pre id="feed-record-json" class="mono" tabindex="0"></pre>
+          </section>
+        </div>
+        <p class="feed-count mono subtle" id="feed-count" hidden></p>
+      </div>
+    </details>
+    <footer id="run-footer"><span id="run-label">No recording selected</span><span>wu = Box2D world units</span></footer>
+  </main>
+</body>
+</html>
